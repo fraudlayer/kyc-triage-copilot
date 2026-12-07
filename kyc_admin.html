@@ -1,0 +1,200 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8">
+  <title>KYC Triage Copilot — Structured JSON API</title>
+  <style>
+    body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: #0f172a; color: #e2e8f0; margin: 0; padding: 25px; }
+    .container { max-width: 1060px; margin: 0 auto; }
+    h1 { font-size: 21px; color: #38bdf8; margin-bottom: 4px; }
+    .sub { font-size: 13px; color: #94a3b8; margin-bottom: 20px; }
+    .grid { display: grid; grid-template-columns: 1.1fr 0.9fr; gap: 20px; }
+    .card { background: #1e293b; border: 1px solid #334155; border-radius: 12px; padding: 20px; }
+    .presets { display: flex; gap: 8px; margin-bottom: 14px; flex-wrap: wrap; }
+    button { cursor: pointer; border: none; border-radius: 6px; padding: 8px 12px; font-size: 12px; font-weight: 600; transition: 0.2s; }
+    .btn-preset { background: #334155; color: #e2e8f0; }
+    .btn-preset:hover { background: #475569; }
+    .form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+    .full { grid-column: span 2; }
+    label { display: block; font-size: 11px; color: #94a3b8; margin-bottom: 3px; text-transform: uppercase; letter-spacing: 0.4px; }
+    input, textarea { width: 100%; background: #0f172a; color: #f8fafc; border: 1px solid #475569; border-radius: 6px; padding: 8px 10px; font-size: 13px; box-sizing: border-box; font-family: inherit; }
+    textarea { font-family: monospace; font-size: 12px; resize: none; height: 52px; }
+    input:focus, textarea:focus { outline: none; border-color: #38bdf8; }
+    .btn-run { background: #0284c7; color: white; width: 100%; padding: 12px; font-size: 14px; margin-top: 14px; }
+    .btn-run:hover { background: #0369a1; }
+    .btn-run:disabled { background: #475569; cursor: wait; }
+    .result-box { white-space: pre-wrap; font-size: 13.5px; line-height: 1.5; background: #0f172a; padding: 15px; border-radius: 8px; border-left: 5px solid #475569; min-height: 240px; }
+    .status-green { border-left-color: #22c55e !important; background: #052e16 !important; }
+    .status-yellow { border-left-color: #eab308 !important; background: #422006 !important; }
+    .status-red { border-left-color: #ef4444 !important; background: #450a0a !important; }
+    .json-preview { margin-top: 14px; background: #020617; border: 1px solid #334155; border-radius: 8px; padding: 10px; font-family: monospace; font-size: 11px; color: #7dd3fc; white-space: pre-wrap; max-height: 140px; overflow-y: auto; }
+  </style>
+</head>
+<body>
+<div class="container">
+  <h1>🛡️ KYC & Anti-Fraud Triage Copilot (Structured JSON API)</h1>
+  <div class="sub">Клиентская форма ➔ JSON Payload (POST) ➔ n8n Webhook ➔ Rule-Based MRZ/OCR Engine ➔ Local LLM (Ollama)</div>
+
+  <div class="grid">
+    <div class="card">
+      <div style="font-weight:600; margin-bottom:10px;">1. Анкета клиента (раздельные поля формы / OCR)</div>
+      <div class="presets">
+        <button class="btn-preset" onclick="fillForm('green')">🟢 Заполнить: Чистый</button>
+        <button class="btn-preset" onclick="fillForm('yellow')">🟡 Заполнить: Блик / Тень</button>
+        <button class="btn-preset" onclick="fillForm('red')">🔴 Заполнить: Взлом MRZ</button>
+      </div>
+
+      <div class="form-grid">
+        <div>
+          <label>ID Заявки</label>
+          <input id="ticket_id" type="text">
+        </div>
+        <div>
+          <label>ФИО Клиента</label>
+          <input id="full_name" type="text">
+        </div>
+        <div>
+          <label>Дата рождения</label>
+          <input id="dob" type="text">
+        </div>
+        <div>
+          <label>Страна резидентства</label>
+          <input id="country" type="text">
+        </div>
+        <div>
+          <label>Паспорт РФ (Серия и номер)</label>
+          <input id="passport_series_number" type="text">
+        </div>
+        <div>
+          <label>Дата выдачи паспорта</label>
+          <input id="passport_issue_date" type="text">
+        </div>
+        <div class="full">
+          <label>2-строчный блок MRZ (ICAO TD3)</label>
+          <textarea id="mrz_line"></textarea>
+        </div>
+        <div>
+          <label>Страна по IP-адресу</label>
+          <input id="ip_country" type="text">
+        </div>
+        <div>
+          <label>Email</label>
+          <input id="email" type="text">
+        </div>
+        <div class="full">
+          <label>Лог системы Liveness</label>
+          <input id="liveness_log" type="text">
+        </div>
+      </div>
+
+      <button id="runBtn" class="btn-run" onclick="sendStructuredKYC()">⚡ Отправить JSON в n8n API на проверку</button>
+    </div>
+
+    <div class="card">
+      <div style="font-weight:600; margin-bottom:10px;">2. Вердикт AI-агента для верификатора</div>
+      <div id="resultBox" class="result-box">Заполните поля слева (или выберите пресет) и нажмите «Отправить JSON в n8n API»...</div>
+      <div style="font-size:11px; color:#94a3b8; margin-top:12px;">Отправляемый JSON-пакет в Webhook:</div>
+      <div id="jsonPreview" class="json-preview">{}</div>
+    </div>
+  </div>
+</div>
+
+<script>
+const presets = {
+  green: {
+    ticket_id: "4093",
+    full_name: "Елена Ковалева",
+    dob: "22.08.1994",
+    country: "Россия, г. Новосибирск",
+    passport_series_number: "50 14 829104",
+    passport_issue_date: "15.09.2014",
+    mrz_line: "PNRUSKOVALEVA<<ELENA<<<<<<<<<<<<<<<<<<<<<<<<\n5018291048RUS9408229F2409151<<<<<<<<<<<<<<08",
+    ip_country: "Россия (Новосибирск)",
+    email: "elena.kovaleva94@yandex.ru",
+    liveness_log: "хорошее освещение, лицо четко в центре, признаков редактирования нет"
+  },
+  yellow: {
+    ticket_id: "4094",
+    full_name: "Дмитрий Орлов",
+    dob: "04.11.1990",
+    country: "Россия, г. Казань",
+    passport_series_number: "92 10 334912",
+    passport_issue_date: "12.12.2010",
+    mrz_line: "",
+    ip_country: "Россия (Казань)",
+    email: "d.orlov1990@gmail.com",
+    liveness_log: "блик на ламинации паспорта (серия и номер читаются плохо), лицо на селфи в тени"
+  },
+  red: {
+    ticket_id: "4099",
+    full_name: "Артем Соколов",
+    dob: "12.04.1998",
+    country: "Россия, г. Санкт-Петербург",
+    passport_series_number: "40 22 518394",
+    passport_issue_date: "20.06.2018",
+    mrz_line: "PNRUSSOKOLOV<<ARTEM<<<<<<<<<<<<<<<<<<<<<<<<<\n4025183949RUS9804125M2806208<<<<<<<<<<<<<<04",
+    ip_country: "Россия (Санкт-Петербург)",
+    email: "artem.sokolov98@mail.ru",
+    liveness_log: "освещение отличное, лицо четко по центру"
+  }
+};
+
+function getPayload() {
+  return {
+    ticket_id: document.getElementById('ticket_id').value,
+    full_name: document.getElementById('full_name').value,
+    dob: document.getElementById('dob').value,
+    country: document.getElementById('country').value,
+    passport_series_number: document.getElementById('passport_series_number').value,
+    passport_issue_date: document.getElementById('passport_issue_date').value,
+    mrz_line: document.getElementById('mrz_line').value,
+    ip_country: document.getElementById('ip_country').value,
+    email: document.getElementById('email').value,
+    liveness_log: document.getElementById('liveness_log').value
+  };
+}
+
+function fillForm(type) {
+  const data = presets[type];
+  for (const key in data) {
+    document.getElementById(key).value = data[key];
+  }
+  document.getElementById('jsonPreview').innerText = JSON.stringify(getPayload(), null, 2);
+}
+
+fillForm('green');
+
+async function sendStructuredKYC() {
+  const btn = document.getElementById('runBtn');
+  const box = document.getElementById('resultBox');
+  const payload = getPayload();
+  document.getElementById('jsonPreview').innerText = JSON.stringify(payload, null, 2);
+
+  btn.disabled = true;
+  btn.innerText = '⏳ Отправка JSON и проверка...';
+  box.className = 'result-box';
+  box.innerText = 'Передача структурированного JSON в локальный n8n API...';
+
+  try {
+    const res = await fetch('http://localhost:5678/webhook/kyc-check', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+    const data = await res.json();
+    const output = data.output || JSON.stringify(data, null, 2);
+
+    box.innerText = output;
+    if (output.includes('GREEN')) box.classList.add('status-green');
+    else if (output.includes('YELLOW')) box.classList.add('status-yellow');
+    else if (output.includes('RED')) box.classList.add('status-red');
+  } catch (err) {
+    box.innerText = '❌ Ошибка соединения: ' + err.message;
+  } finally {
+    btn.disabled = false;
+    btn.innerText = '⚡ Отправить JSON в n8n API на проверку';
+  }
+}
+</script>
+</body>
+</html>

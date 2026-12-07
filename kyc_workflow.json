@@ -1,0 +1,147 @@
+{
+  "name": "KYC API Service",
+  "nodes": [
+    {
+      "parameters": {
+        "promptType": "define",
+        "text": "=Анкета клиента:\n{{ $json.chatInput }}\n\nРезультаты авто-скоринга:\n{{ $json.autoFlags }}\n",
+        "options": {
+          "systemMessage": "Ты — старший KYC и Anti-Fraud специалист криптобиржи. Проверь анкету строго по регламенту и присвой один из трех статусов: 🟢 GREEN, 🟡 YELLOW или 🔴 RED.\n\nРегламент принятия решений (приоритет от 🔴 RED к 🟢 GREEN):\n\n1. Статус 🔴 RED (высокий риск фрода / подделка — ставится сразу при наличии хотя бы одного пункта):\n- Любой критический флаг от системы авто-скоринга (паспорт выдан до 14 лет, одноразовая почта).\n- В комментарии Liveness указаны признаки подделки: съемка с экрана монитора, рамка экрана, фотомонтаж.\n\n2. Статус 🟡 YELLOW (нужна ручная проверка или досыл документов — ставится, если нет критериев RED, но есть хотя бы один пункт):\n- Плохое качество фото или Liveness: блики на документе, серия и номер читаются плохо, лицо в тени, низкое освещение или частично перекрыто.\n- Несовпадение страны проживания и страны IP-адреса (без других признаков фрода).\n\n3. Статус 🟢 GREEN (одобрение):\n- Ставится ТОЛЬКО если нет ни одного нарушения из списков RED и YELLOW, а Liveness прошел без замечаний.\n\nВыведи ответ строго по 4 пунктам:\n1. СТАТУС: 🟢 GREEN / 🟡 YELLOW / 🔴 RED\n2. КРАСНЫЕ ФЛАГИ: список найденных проблем или «Не обнаружено».\n3. ОБОСНОВАНИЕ: 1–2 коротких предложения по фактам.\n4. ОТВЕТ КЛИЕНТУ:\n- Для 🟢 GREEN: поздравление с успешной верификацией.\n- Для 🟡 YELLOW: вежливая просьба переснять документ или селфи с указанием, что именно исправить (убрать блики, улучшить освещение).\n- Для 🔴 RED: ТОЛЬКО вежливый отказ в обслуживании без объяснения причин. ЗАПРЕЩЕНО просить переснять фото или прислать документы.\n4. ОТВЕТ КЛИЕНТУ (напиши готовый текст для копирования клиенту, начиная со слова «Здравствуйте!»):\n- Для 🟢 GREEN: «Здравствуйте! Поздравляем, ваша верификация успешно завершена. Все функции платформы теперь доступны.»\n- Для 🟡 YELLOW: «Здравствуйте! Для завершения проверки, пожалуйста, загрузите новое фото [указать, что переснять: документ без бликов / селфи при хорошем освещении].»\n- Для 🔴 RED: напиши СТРОГО эту фразу слово в слово: «Здравствуйте! К сожалению, мы не можем завершить вашу верификацию в соответствии с внутренними правилами безопасности платформы.» (ЗАПРЕЩЕНО называть причину отказа или просить переснять фото).\n"
+        }
+      },
+      "type": "@n8n/n8n-nodes-langchain.agent",
+      "typeVersion": 1.7,
+      "position": [
+        380,
+        0
+      ],
+      "id": "a36bd362-a887-4bdd-a46a-4e38e1fe7531",
+      "name": "AI Agent"
+    },
+    {
+      "parameters": {
+        "model": "qwen2.5:7b",
+        "options": {
+          "temperature": 0
+        }
+      },
+      "type": "@n8n/n8n-nodes-langchain.lmChatOllama",
+      "typeVersion": 1,
+      "position": [
+        400,
+        180
+      ],
+      "id": "d7d890be-fa7c-4c02-9415-9774373c6f61",
+      "name": "Ollama Chat Model",
+      "credentials": {
+        "ollamaApi": {
+          "id": "OxCgbwUCReRvNBuy",
+          "name": "Unnamed credential"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const body = $input.item.json.body || {};\nconst flags = [];\n\n// Функция расчета контрольной суммы MRZ (стандарт ICAO 9303: веса 7, 3, 1)\nfunction calcMrzCheckDigit(str) {\n  const weights = new Array(7, 3, 1);\n  let sum = 0;\n  for (let i = 0; i < str.length; i++) {\n    const ch = str[i];\n    let val = 0;\n    if (ch >= '0' && ch <= '9') val = parseInt(ch, 10);\n    else if (ch >= 'A' && ch <= 'Z') val = ch.charCodeAt(0) - 55;\n    else if (ch === '<') val = 0;\n    sum += val * weights[i % 3];\n  }\n  return (sum % 10).toString();\n}\n\n// Транслитерация кириллицы в стандарт MRZ РФ (Приказ МВД)\nfunction translitRuToMrz(str) {\n  const map = {\n    'А':'A','Б':'B','В':'V','Г':'G','Д':'D','Е':'E','Ё':'E','Ж':'ZH','З':'Z','И':'I','Й':'I',\n    'К':'K','Л':'L','М':'M','Н':'N','О':'O','П':'P','Р':'R','С':'S','Т':'T','У':'U','Ф':'F',\n    'Х':'KH','Ц':'TS','Ч':'CH','Ш':'SH','Щ':'SHCH','Ъ':'IE','Ы':'Y','Ь':'','Э':'E','Ю':'IU','Я':'IA'\n  };\n  return str.toUpperCase().split('').map(c => map[c] !== undefined ? map[c] : c).join('');\n}\n\n// 1. Проверка возраста выдачи паспорта РФ (строго с 14 лет)\nif (body.dob && body.passport_issue_date) {\n  const dobParts = body.dob.split('.');\n  const issueParts = body.passport_issue_date.split('.');\n  if (dobParts.length === 3 && issueParts.length === 3) {\n    const ageAtIssue = parseInt(issueParts[2], 10) - parseInt(dobParts[2], 10);\n    if (ageAtIssue < 14) {\n      flags.push(`КРИТИЧЕСКИЙ ФЛАГ (Авто-скоринг): Паспорт выдан в ${ageAtIssue} лет (по закону РФ — с 14 лет).`);\n    }\n  }\n}\n\n// 2. Проверка серии паспорта РФ (РР ГГ — год бланка vs год выдачи)\nif (body.passport_series_number && body.passport_issue_date) {\n  const cleanSeries = body.passport_series_number.replace(/\\s+/g, '');\n  const issueParts = body.passport_issue_date.split('.');\n  if (cleanSeries.length === 10 && issueParts.length === 3) {\n    const blankYearShort = parseInt(cleanSeries.slice(2, 4), 10);\n    const issueYearShort = parseInt(issueParts[2].slice(-2), 10);\n    if (blankYearShort > issueYearShort) {\n      flags.push(`КРИТИЧЕСКИЙ ФЛАГ (Авто-скоринг): Год бланка в серии паспорта (${cleanSeries.slice(2, 4)}) позже года выдачи (${body.passport_issue_date}). Подделка бланка.`);\n    }\n  }\n}\n\n// 3. Проверка 2-строчного MRZ (верхняя строка: ФИО, нижняя строка: номера и контрольные суммы)\nif (body.mrz_line) {\n  const lines = body.mrz_line.trim().split(/\\r?\\n/).map(l => l.trim().toUpperCase()).filter(Boolean);\n  let line1 = lines.length >= 2 ? lines[0] : '';\n  let line2 = lines.length >= 2 ? lines[1] : (lines[0] || '');\n\n  // Проверка ФИО в верхней строке MRZ (формат: PNRUSFAMILIA<<IMIA<<OTCHESTVO...)\n  if (line1.startsWith('PNRUS') && body.full_name) {\n    const mrzNameRaw = line1.slice(5).replace(/<+/g, ' ').trim();\n    const expectedName = translitRuToMrz(body.full_name).replace(/\\s+/g, ' ').trim();\n    const expectedParts = expectedName.split(' ');\n    for (const part of expectedParts) {\n      if (part.length > 1 && !mrzNameRaw.includes(part)) {\n        flags.push(`КРИТИЧЕСКИЙ ФЛАГ (MRZ-валидатор): Несовпадение ФИО! В анкете указано «${body.full_name}» (${expectedName}), а в верхней строке MRZ зашито «${mrzNameRaw}».`);\n        break;\n      }\n    }\n  }\n\n  // Проверка контрольных сумм во второй строке MRZ\n  const mrzMatch = line2.match(/^([A-Z0-9<]{9})([0-9])RUS(\\d{6})([0-9])/);\n  if (mrzMatch) {\n    const docNum = mrzMatch[1];\n    const docCheck = mrzMatch[2];\n    const dobMrz = mrzMatch[3];\n    const dobCheck = mrzMatch[4];\n\n    if (calcMrzCheckDigit(docNum) !== docCheck) {\n      flags.push(`КРИТИЧЕСКИЙ ФЛАГ (MRZ-валидатор): Неверная контрольная сумма номера паспорта в MRZ (ожидалась ${calcMrzCheckDigit(docNum)}, указана ${docCheck}).`);\n    }\n    if (calcMrzCheckDigit(dobMrz) !== dobCheck) {\n      flags.push(`КРИТИЧЕСКИЙ ФЛАГ (MRZ-валидатор): Неверная контрольная сумма даты рождения в MRZ (ожидалась ${calcMrzCheckDigit(dobMrz)}, указана ${dobCheck}).`);\n    }\n  }\n}\n\n// 4. Проверка одноразовых email-доменов\nconst tempDomains = ['sharklasers.com', 'guerrillamail.com', 'mailinator.com', '10minutemail.com', 'tempmail'];\nif (body.email) {\n  for (const domain of tempDomains) {\n    if (body.email.toLowerCase().includes(domain)) {\n      flags.push(`КРИТИЧЕСКИЙ ФЛАГ (Авто-скоринг): Одноразовый email-домен (${domain}).`);\n    }\n  }\n}\n\nconst formattedApp = `Заявка #${body.ticket_id || 'N/A'}\nИмя: ${body.full_name || ''}\nДата рождения: ${body.dob || ''}\nСтрана резидентства: ${body.country || ''}\nПаспорт РФ (серия и номер): ${body.passport_series_number || ''}, выдан: ${body.passport_issue_date || ''}\nMRZ-блок:\n${body.mrz_line || 'не передан'}\nIP-адрес регистрации: ${body.ip_country || ''}\nEmail: ${body.email || ''}\nЛог системы Liveness: ${body.liveness_log || ''}`;\n\nconst preCheckResult = flags.length > 0 ? flags.join('\\n') : 'Авто-скоринг (возраст, серия бланка, ФИО и суммы в MRZ, email) нарушений не выявил.';\n\nreturn [{\n  json: {\n    chatInput: formattedApp,\n    autoFlags: preCheckResult\n  }\n}];\n"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        0
+      ],
+      "id": "2a09b10b-628d-4c20-b8bb-cdd51965123c",
+      "name": "Code"
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "kyc-check",
+        "responseMode": "responseNode",
+        "options": {
+          "allowedOrigins": "*"
+        }
+      },
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        0
+      ],
+      "id": "424405da-f1c2-42ba-b7cb-f7786bece8bd",
+      "name": "Webhook",
+      "webhookId": "9ae04f16-ed6b-43fc-bd71-bd6666c6c940"
+    },
+    {
+      "parameters": {
+        "options": {}
+      },
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        700,
+        0
+      ],
+      "id": "a57c70b0-3cfd-4b59-ab46-2284edb82a1c",
+      "name": "Respond to Webhook"
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Ollama Chat Model": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "AI Agent",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code": {
+      "main": [
+        [
+          {
+            "node": "AI Agent",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Webhook": {
+      "main": [
+        [
+          {
+            "node": "Code",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "AI Agent": {
+      "main": [
+        [
+          {
+            "node": "Respond to Webhook",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": true,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "versionId": "65df582c-cbee-4aae-b8d8-3f2bc1a6b869",
+  "meta": {
+    "templateCredsSetupCompleted": true,
+    "instanceId": "b2ec42ff3ac4ace07ab3d60c79efa7fc0f1605fb92ad85d74c36a843ef7e2a84"
+  },
+  "id": "4KVsyQkRwD4QszzQ",
+  "tags": []
+}
